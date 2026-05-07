@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Pixel Void: Pure Damage</title>
+    <style>
+        :root {
+            --ui-white: #ffffff;
+            --ui-red: #ef4444;
+            --wood: #8B4513;
+            --golem: #22c55e;
+            --energy: #eab308;
+        }
+
+        body {
+            background-color: #050505;
+            color: white;
+            font-family: 'Courier New', Courier, monospace;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+            touch-action: none;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        #hud-top {
+            height: 70px;
+            width: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #0a0a0a;
+            border-bottom: 1px solid #222;
+            padding-top: env(safe-area-inset-top);
+            z-index: 100;
+        }
+
+        #score-board { display: flex; gap: 40px; align-items: center; }
+        .stat-box { text-align: center; }
+        .label { color: var(--energy); font-size: 10px; display: block; }
+        .val { font-size: 20px; font-weight: bold; }
+
+        #main-area {
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: space-around;
+            padding: 10px 40px;
+        }
+
+        #rotate-overlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: #000; z-index: 999; display: flex; align-items: center; justify-content: center;
+            visibility: hidden;
+        }
+        @media (orientation: portrait) { #rotate-overlay { visibility: visible; } }
+
+        #pixel-canvas { display: grid; background: #000; border: 2px solid #333; position: relative; }
+        .cell { width: 24px; height: 24px; border: 0.1px solid #111; box-sizing: border-box; }
+        #cursor { width: 24px; height: 24px; position: absolute; border: 2px solid #fff; z-index: 10; transition: transform 0.1s linear; }
+        
+        #ghost, .golem-ent { 
+            width: 24px; height: 24px; 
+            position: absolute; 
+            z-index: 5; 
+            transition: transform 0.3s linear; 
+        }
+        #ghost { background-color: #333; }
+        .golem-ent { background-color: var(--golem); border-radius: 4px; box-shadow: 0 0 10px var(--golem); }
+
+        .action-layer, .d-pad { display: flex; flex-direction: column; gap: 12px; }
+        .d-pad { display: grid; grid-template-areas: ". up ." "left . right" ". down ."; gap: 10px; }
+
+        .btn {
+            width: 65px; height: 65px;
+            background: rgba(45, 45, 45, 0.9);
+            border: 1px solid #555;
+            color: white; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center; font-size: 24px;
+        }
+
+        .paint-btn {
+            width: 90px; height: 55px; border-radius: 10px; border: 1px solid #444;
+            display: flex; flex-direction: column; align-items: center; justify-content: center;
+            font-size: 11px; font-weight: bold;
+        }
+
+        #p-white { background: #fff; color: #000; }
+        #p-wood { background: var(--wood); color: #fff; }
+        #p-red { background: var(--ui-red); color: #fff; height: 70px; }
+
+        .hp-bar-outer { width: 120px; height: 8px; background: #1a1a1a; border-radius: 4px; border: 1px solid #333; margin-top: 5px; overflow: hidden;}
+        #hp-fill { width: 100%; height: 100%; background: var(--ui-red); transition: width 0.3s; }
+
+        .no-trans { transition: none !important; }
+        .hit-flash { background-color: #ff0000 !important; }
+    </style>
+</head>
+<body>
+
+    <div id="rotate-overlay">🔄 ROTATE TO LANDSCAPE</div>
+
+    <div id="hud-top">
+        <div id="score-board">
+            <div class="stat-box">
+                <span class="label">BEST</span>
+                <span id="high-score" class="val">0</span>
+            </div>
+            <div class="stat-box">
+                <div class="hp-bar-outer"><div id="hp-fill"></div></div>
+                <span style="font-size: 9px; letter-spacing: 1px;">GHOST HEALTH</span>
+            </div>
+            <div class="stat-box">
+                <span class="label">SCORE</span>
+                <span id="current-score" class="val">0</span>
+            </div>
+        </div>
+    </div>
+
+    <div id="main-area">
+        <div class="action-layer">
+            <div id="p-white" class="paint-btn">WHITE</div>
+            <div id="p-wood" class="paint-btn">WOOD (<span id="wood-val">0</span>)</div>
+            <div id="p-red" class="paint-btn">RED BUTTON</div>
+        </div>
+
+        <div id="pixel-canvas">
+            <div id="cursor"></div>
+            <div id="ghost"></div>
+        </div>
+
+        <div class="d-pad">
+            <div class="btn" style="grid-area: up" id="move-up">↑</div>
+            <div class="btn" style="grid-area: left" id="move-left">←</div>
+            <div class="btn" style="grid-area: right" id="move-right">→</div>
+            <div class="btn" style="grid-area: down" id="move-down">↓</div>
+        </div>
+    </div>
+
+    <script>
+        const rows = 10, cols = 15, cellSize = 24;
+        let pX = 0, pY = 0, gX = 14, gY = 9;
+        let ghostHP = 5, woodCount = 0, score = 0;
+        let highScore = localStorage.getItem('pvHigh') || 0;
+        let activeGolem = null;
+
+        const moveState = { up: false, down: false, left: false, right: false };
+        let lastStepTime = 0;
+        const stepDelay = 110;
+
+        function init() {
+            const canvas = document.getElementById('pixel-canvas');
+            canvas.style.gridTemplateColumns = `repeat(${cols}, ${cellSize}px)`;
+            for (let i = 0; i < rows * cols; i++) {
+                const cell = document.createElement('div');
+                cell.className = 'cell';
+                cell.id = `c-${Math.floor(i / cols)}-${i % cols}`;
+                canvas.appendChild(cell);
+            }
+            document.getElementById('high-score').innerText = highScore;
+            setupControls();
+            requestAnimationFrame(engine);
+        }
+
+        function setupControls() {
+            const bind = (id, dir) => {
+                const el = document.getElementById(id);
+                el.addEventListener('touchstart', (e) => { e.preventDefault(); moveState[dir] = true; });
+                el.addEventListener('touchend', (e) => { e.preventDefault(); moveState[dir] = false; });
+            };
+            bind('move-up', 'up'); bind('move-down', 'down');
+            bind('move-left', 'left'); bind('move-right', 'right');
+
+            const act = (id, col) => {
+                document.getElementById(id).addEventListener('touchstart', (e) => {
+                    e.preventDefault();
+                    const cell = document.getElementById(`c-${pY}-${pX}`);
+                    if (col === 'brown') {
+                        if (woodCount > 0) { cell.style.background = "brown"; woodCount--; }
+                    } else {
+                        cell.style.background = col;
+                        if (col === 'red') checkRitual(pY, pX);
+                    }
+                    document.getElementById('wood-val').innerText = woodCount;
+                });
+            };
+            act('p-white', 'white'); act('p-wood', 'brown'); act('p-red', 'red');
+        }
+
+        function engine(t) {
+            if (t - lastStepTime > stepDelay) {
+                if (moveState.up) pY = Math.max(0, pY - 1);
+                if (moveState.down) pY = Math.min(rows - 1, pY + 1);
+                if (moveState.left) pX = Math.max(0, pX - 1);
+                if (moveState.right) pX = Math.min(cols - 1, pX + 1);
+                lastStepTime = t;
+                render();
+            }
+            requestAnimationFrame(engine);
+        }
+
+        function checkRitual(y, x) {
+            const neighbors = [[y-1,x-1],[y-1,x],[y-1,x+1],[y,x-1],[y,x+1],[y+1,x-1],[y+1,x],[y+1,x+1]];
+            if (neighbors.every(([ny, nx]) => document.getElementById(`c-${ny}-${nx}`)?.style.background === "white")) {
+                if (activeGolem) activeGolem.element.remove();
+                const el = document.createElement('div');
+                el.className = 'golem-ent';
+                document.getElementById('pixel-canvas').appendChild(el);
+                activeGolem = { x, y, hp: 3, element: el };
+                document.getElementById(`c-${y}-${x}`).style.background = "";
+                neighbors.forEach(([ny, nx]) => {
+                    const n = document.getElementById(`c-${ny}-${nx}`);
+                    if(n) n.style.background = "";
+                });
+            }
+        }
+
+        function render() {
+            document.getElementById('cursor').style.transform = `translate(${pX * cellSize}px, ${pY * cellSize}px)`;
+            document.getElementById('ghost').style.transform = `translate(${gX * cellSize}px, ${gY * cellSize}px)`;
+            if (activeGolem) activeGolem.element.style.transform = `translate(${activeGolem.x * cellSize}px, ${activeGolem.y * cellSize}px)`;
+            if (pX === gX && pY === gY) resetGame();
+        }
+
+        function resetGame() {
+            document.querySelectorAll('.cell').forEach(c => c.style.background = "");
+            if(activeGolem) activeGolem.element.remove();
+            activeGolem = null; pX = 0; pY = 0; gX = 14; gY = 9; score = 0; woodCount = 0; ghostHP = 5;
+            document.getElementById('current-score').innerText = "0";
+            document.getElementById('wood-val').innerText = "0";
+            document.getElementById('hp-fill').style.width = "100%";
+            render();
+        }
+
+        // Main Ghost Logic Loop
+        setInterval(() => {
+            const c = document.getElementById(`c-${gY}-${gX}`);
+            
+            // 1. HP DROP LOGIC
+            if (activeGolem && activeGolem.x === gX && activeGolem.y === gY) {
+                ghostHP--; woodCount++; activeGolem.hp--;
+                if (activeGolem.hp <= 0) { activeGolem.element.remove(); activeGolem = null; }
+            } 
+            else if (c.style.background === "brown") {
+                ghostHP -= 2; c.style.background = ""; // Wood hurts more
+            } 
+            else if (c.style.background === "red") {
+                score += 100; ghostHP--; woodCount++;
+                document.getElementById('current-score').innerText = score;
+                if (score > highScore) { 
+                    highScore = score; 
+                    localStorage.setItem('pvHigh', score); 
+                    document.getElementById('high-score').innerText = score; 
+                }
+                c.style.background = ""; // Red Trap consumed, NO STUN
+            }
+            else if (c.style.background === "white") {
+                c.style.background = ""; // Eats energy, no damage
+            }
+
+            // 2. RESPAWN LOGIC (Only at HP 0)
+            if (ghostHP <= 0) { 
+                ghostHP = 5; 
+                gX = 14; gY = 9; // Teleport home
+                // Brief visual flash
+                const g = document.getElementById('ghost');
+                g.classList.add('no-trans', 'hit-flash');
+                setTimeout(() => g.classList.remove('no-trans', 'hit-flash'), 100);
+            }
+            
+            document.getElementById('hp-fill').style.width = (ghostHP/5*100) + "%";
+            document.getElementById('wood-val').innerText = woodCount;
+
+            // 3. MOVEMENT
+            if (activeGolem) {
+                if (activeGolem.x < gX) activeGolem.x++; else if (activeGolem.x > gX) activeGolem.x--;
+                if (activeGolem.y < gY) activeGolem.y++; else if (activeGolem.y > gY) activeGolem.y--;
+            }
+            if (gX < pX) gX++; else if (gX > pX) gX--;
+            if (gY < pY) gY++; else if (gY > pY) gY--;
+            
+            render();
+        }, 750);
+
+        init();
+    </script>
+</body>
+</html>
